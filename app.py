@@ -3,7 +3,7 @@ import logging
 import os
 import re
 import time
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from flask import Flask, jsonify, request
 import requests
 
@@ -40,7 +40,7 @@ TIKTOK_HOSTS = ("tiktok.com", "vm.tiktok.com", "vt.tiktok.com", "m.tiktok.com")
 def clean_tiktok_url(raw_url: str) -> str | None:
     if not raw_url:
         return None
-    u = raw_url.strip().strip("<>\"'")
+    u = unquote(raw_url).strip().strip("<>\"'")
     if not u.startswith(("http://", "https://")):
         u = "https://" + u
     try:
@@ -51,6 +51,23 @@ def clean_tiktok_url(raw_url: str) -> str | None:
     except Exception:
         return None
     return None
+
+
+def resolve_tiktok_url(url: str) -> str:
+    """vt.tiktok.com / vm.tiktok.com শর্ট লিঙ্ককে ফাইনাল TikTok URL-এ রূপান্তর করে।"""
+    try:
+        resp = requests.get(
+            url,
+            headers=HEADERS,
+            allow_redirects=True,
+            timeout=(6, 12),
+        )
+        final_url = resp.url or url
+        if final_url and any(h in (urlparse(final_url).netloc or "").lower() for h in TIKTOK_HOSTS):
+            return final_url
+    except Exception as exc:
+        logging.warning("URL resolve fallback: %s", exc)
+    return url
 
 
 def clean_username(raw_user: str) -> str | None:
@@ -196,37 +213,44 @@ def parse_video_payload(raw_json: dict, source_url: str) -> dict | None:
 
 def query_video_upstreams(tiktok_url: str) -> tuple[dict | None, list[str]]:
     errors = []
-    for upstream in get_upstream_list():
-        for method in ("GET", "POST"):
-            try:
-                if method == "GET":
-                    resp = requests.get(
-                        upstream,
-                        params={"url": tiktok_url, "hd": 1},
-                        headers=HEADERS,
-                        timeout=(6, 18),
-                    )
-                else:
-                    resp = requests.post(
-                        upstream,
-                        data={"url": tiktok_url, "hd": 1},
-                        headers=HEADERS,
-                        timeout=(6, 18),
-                    )
+    candidates = [tiktok_url]
+    resolved = resolve_tiktok_url(tiktok_url)
+    if resolved and resolved != tiktok_url:
+        candidates.append(resolved)
 
-                if resp.status_code != 200:
-                    errors.append(f"{upstream} [{method}] -> HTTP {resp.status_code}")
-                    continue
+    for target_url in candidates:
+        for upstream in get_upstream_list():
+            for method in ("GET", "POST"):
+                try:
+                    if method == "GET":
+                        resp = requests.get(
+                            upstream,
+                            params={"url": target_url, "hd": 1},
+                            headers=HEADERS,
+                            timeout=(6, 18),
+                        )
+                    else:
+                        resp = requests.post(
+                            upstream,
+                            data={"url": target_url, "hd": 1},
+                            headers=HEADERS,
+                            timeout=(6, 18),
+                        )
 
-                parsed_json = resp.json()
-                normalized = parse_video_payload(parsed_json, upstream)
-                if normalized:
-                    return normalized, errors
+                    if resp.status_code != 200:
+                        errors.append(f"{upstream} [{method}] -> HTTP {resp.status_code}")
+                        continue
 
-                msg = parsed_json.get("msg") if isinstance(parsed_json, dict) else "no_video_field"
-                errors.append(f"{upstream} [{method}] -> {msg}")
-            except Exception as exc:
-                errors.append(f"{upstream} [{method}] -> {str(exc)[:100]}")
+                    parsed_json = resp.json()
+                    normalized = parse_video_payload(parsed_json, upstream)
+                    if normalized:
+                        normalized["resolved_url"] = target_url
+                        return normalized, errors
+
+                    msg = parsed_json.get("msg") if isinstance(parsed_json, dict) else "no_video_field"
+                    errors.append(f"{upstream} [{method}] -> {msg}")
+                except Exception as exc:
+                    errors.append(f"{upstream} [{method}] -> {str(exc)[:100]}")
     return None, errors
 
 
