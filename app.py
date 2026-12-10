@@ -220,37 +220,27 @@ def query_video_upstreams(tiktok_url: str) -> tuple[dict | None, list[str]]:
 
     for target_url in targets:
         for upstream in get_upstream_list():
-            for method in ("GET", "POST"):
-                try:
-                    if method == "GET":
-                        resp = requests.get(
-                            upstream,
-                            params={"url": target_url, "hd": 1},
-                            headers=HEADERS,
-                            timeout=(4, 8),
-                        )
-                    else:
-                        resp = requests.post(
-                            upstream,
-                            data={"url": target_url, "hd": 1},
-                            headers=HEADERS,
-                            timeout=(4, 8),
-                        )
+            try:
+                resp = requests.get(
+                    upstream,
+                    params={"url": target_url, "hd": 1},
+                    headers=HEADERS,
+                    timeout=(5, 11),
+                )
+                if resp.status_code != 200:
+                    errors.append(f"{upstream} -> HTTP {resp.status_code}")
+                    continue
 
-                    if resp.status_code != 200:
-                        errors.append(f"{upstream} [{method}] -> HTTP {resp.status_code}")
-                        continue
+                parsed_json = resp.json()
+                normalized = parse_video_payload(parsed_json, upstream)
+                if normalized:
+                    normalized["resolved_url"] = target_url
+                    return normalized, errors
 
-                    parsed_json = resp.json()
-                    normalized = parse_video_payload(parsed_json, upstream)
-                    if normalized:
-                        normalized["resolved_url"] = target_url
-                        return normalized, errors
-
-                    msg = parsed_json.get("msg") if isinstance(parsed_json, dict) else "no_video_field"
-                    errors.append(f"{upstream} [{method}] -> {msg}")
-                except Exception as exc:
-                    errors.append(f"{upstream} [{method}] -> {str(exc)[:100]}")
+                msg = parsed_json.get("msg") if isinstance(parsed_json, dict) else "no_video_field"
+                errors.append(f"{upstream} -> {msg}")
+            except Exception as exc:
+                errors.append(f"{upstream} -> {str(exc)[:100]}")
     return None, errors
 
 
