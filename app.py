@@ -3,7 +3,7 @@ import logging
 import os
 import re
 import time
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 from flask import Flask, jsonify, request
 import requests
 
@@ -18,6 +18,8 @@ USER_UPSTREAM = os.environ.get("USER_UPSTREAM_API_URL", "").strip()
 DEFAULT_UPSTREAMS = [
     "https://www.tikwm.com/api/",
     "https://tikwm.com/api/",
+    "https://api.tiklydown.eu.org/api/download",
+    "https://api.tiklydown.eu.org/api/download/v3",
 ]
 
 CACHE_TTL_SECONDS = 300
@@ -54,7 +56,6 @@ def clean_tiktok_url(raw_url: str) -> str | None:
 
 
 def resolve_tiktok_url(url: str) -> str:
-    """vt.tiktok.com / vm.tiktok.com শর্ট লিঙ্ককে ফাইনাল TikTok URL-এ রূপান্তর করে।"""
     try:
         resp = requests.get(
             url,
@@ -141,16 +142,20 @@ def parse_video_payload(raw_json: dict, source_url: str) -> dict | None:
     if not isinstance(payload, dict):
         return None
 
+    video_block = payload.get("video") if isinstance(payload.get("video"), dict) else {}
+
     no_wm = normalize_url(
-        pick_str(payload, ["play", "no_watermark", "video_no_watermark", "watermark_free", "video_url", "url"]),
+        pick_str(payload, ["play", "no_watermark", "video_no_watermark", "watermark_free", "video_url", "url"])
+        or pick_str(video_block, ["playAddr", "noWatermark", "url"]),
         source_url,
     )
     hd_wm = normalize_url(
-        pick_str(payload, ["hdplay", "hd_url", "download_url"]),
+        pick_str(payload, ["hdplay", "hd_url", "download_url"])
+        or pick_str(video_block, ["hd", "hdPlayAddr"]),
         source_url,
     )
     wm_url = normalize_url(
-        pick_str(payload, ["wmplay", "watermark_url"]),
+        pick_str(payload, ["wmplay", "watermark_url", "watermark"]),
         source_url,
     )
     music_url = normalize_url(
@@ -227,14 +232,14 @@ def query_video_upstreams(tiktok_url: str) -> tuple[dict | None, list[str]]:
                             upstream,
                             params={"url": target_url, "hd": 1},
                             headers=HEADERS,
-                            timeout=(6, 18),
+                            timeout=(6, 15),
                         )
                     else:
                         resp = requests.post(
                             upstream,
                             data={"url": target_url, "hd": 1},
                             headers=HEADERS,
-                            timeout=(6, 18),
+                            timeout=(6, 15),
                         )
 
                     if resp.status_code != 200:
