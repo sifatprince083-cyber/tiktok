@@ -3,7 +3,7 @@ import logging
 import os
 import re
 import time
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import unquote, urlparse
 from flask import Flask, jsonify, request
 import requests
 
@@ -18,8 +18,6 @@ USER_UPSTREAM = os.environ.get("USER_UPSTREAM_API_URL", "").strip()
 DEFAULT_UPSTREAMS = [
     "https://www.tikwm.com/api/",
     "https://tikwm.com/api/",
-    "https://api.tiklydown.eu.org/api/download",
-    "https://api.tiklydown.eu.org/api/download/v3",
 ]
 
 CACHE_TTL_SECONDS = 300
@@ -31,7 +29,7 @@ HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0.0.0 Safari/537.36"
     ),
-    "Accept": "application/json, text/html, application/xhtml+xml, */*;q=0.8",
+    "Accept": "application/json, text/html, */*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
     "Referer": "https://www.tiktok.com/",
 }
@@ -55,19 +53,19 @@ def clean_tiktok_url(raw_url: str) -> str | None:
     return None
 
 
-def resolve_tiktok_url(url: str) -> str:
+def resolve_short_url(url: str) -> str:
     try:
         resp = requests.get(
             url,
             headers=HEADERS,
             allow_redirects=True,
-            timeout=(6, 12),
+            timeout=(4, 7),
         )
         final_url = resp.url or url
         if final_url and any(h in (urlparse(final_url).netloc or "").lower() for h in TIKTOK_HOSTS):
             return final_url
     except Exception as exc:
-        logging.warning("URL resolve fallback: %s", exc)
+        logging.warning("Resolve error: %s", exc)
     return url
 
 
@@ -142,20 +140,16 @@ def parse_video_payload(raw_json: dict, source_url: str) -> dict | None:
     if not isinstance(payload, dict):
         return None
 
-    video_block = payload.get("video") if isinstance(payload.get("video"), dict) else {}
-
     no_wm = normalize_url(
-        pick_str(payload, ["play", "no_watermark", "video_no_watermark", "watermark_free", "video_url", "url"])
-        or pick_str(video_block, ["playAddr", "noWatermark", "url"]),
+        pick_str(payload, ["play", "no_watermark", "video_no_watermark", "watermark_free", "video_url", "url"]),
         source_url,
     )
     hd_wm = normalize_url(
-        pick_str(payload, ["hdplay", "hd_url", "download_url"])
-        or pick_str(video_block, ["hd", "hdPlayAddr"]),
+        pick_str(payload, ["hdplay", "hd_url", "download_url"]),
         source_url,
     )
     wm_url = normalize_url(
-        pick_str(payload, ["wmplay", "watermark_url", "watermark"]),
+        pick_str(payload, ["wmplay", "watermark_url"]),
         source_url,
     )
     music_url = normalize_url(
@@ -218,12 +212,13 @@ def parse_video_payload(raw_json: dict, source_url: str) -> dict | None:
 
 def query_video_upstreams(tiktok_url: str) -> tuple[dict | None, list[str]]:
     errors = []
-    candidates = [tiktok_url]
-    resolved = resolve_tiktok_url(tiktok_url)
+    targets = []
+    resolved = resolve_short_url(tiktok_url)
     if resolved and resolved != tiktok_url:
-        candidates.append(resolved)
+        targets.append(resolved)
+    targets.append(tiktok_url)
 
-    for target_url in candidates:
+    for target_url in targets:
         for upstream in get_upstream_list():
             for method in ("GET", "POST"):
                 try:
@@ -232,14 +227,14 @@ def query_video_upstreams(tiktok_url: str) -> tuple[dict | None, list[str]]:
                             upstream,
                             params={"url": target_url, "hd": 1},
                             headers=HEADERS,
-                            timeout=(6, 15),
+                            timeout=(4, 8),
                         )
                     else:
                         resp = requests.post(
                             upstream,
                             data={"url": target_url, "hd": 1},
                             headers=HEADERS,
-                            timeout=(6, 15),
+                            timeout=(4, 8),
                         )
 
                     if resp.status_code != 200:
@@ -394,7 +389,7 @@ def fetch_tiktok_user(username: str) -> tuple[dict | None, str | None]:
                 USER_UPSTREAM,
                 params={"username": username, "user": username},
                 headers=HEADERS,
-                timeout=(6, 15),
+                timeout=(4, 7),
             )
             if r.status_code == 200:
                 j = r.json()
@@ -430,7 +425,7 @@ def fetch_tiktok_user(username: str) -> tuple[dict | None, str | None]:
 
     profile_url = f"https://www.tiktok.com/@{username}"
     try:
-        resp = requests.get(profile_url, headers=HEADERS, timeout=(7, 18))
+        resp = requests.get(profile_url, headers=HEADERS, timeout=(4, 8))
         if resp.status_code == 404:
             return None, "user_not_found"
         if resp.status_code != 200:
